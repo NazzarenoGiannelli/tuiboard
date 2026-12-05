@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Hermes Agent sessions.** The Agents zone reads `~/.hermes/state.db` (`$HERMES_HOME`) and shows
+  Hermes conversations with the `hm` badge, folded the way Hermes's own session list folds them:
+  a compressed conversation appears as its live tip, branch and reset sessions stay separate, and
+  subagent, kanban and tool runs stay out. A turn's lease is a real liveness signal, so a Hermes
+  session shows busy while a turn is in flight and stale only when that lease stops being renewed.
+
 ## [0.16.0] - 2026-10-01
 
 ### Added

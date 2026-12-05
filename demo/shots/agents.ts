@@ -50,6 +50,7 @@ const RESUME: Record<AgentProvider, (id: string) => string[]> = {
   codex: (id) => ["codex", "resume", id],
   opencode: (id) => ["opencode", "--session", id],
   pi: (id) => ["pi", "--session", id],
+  hermes: (id) => ["hermes", "--resume", id],
 };
 
 export function createDemoAgentAdapter(now: number): AgentAdapter {

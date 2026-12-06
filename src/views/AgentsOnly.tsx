@@ -67,7 +67,7 @@ export function AgentsOnly(props: { store: TuiStore }) {
             <text>
               <span style={{ fg: T.textDim }}>
                 {filter() === "all"
-                  ? "No agent sessions found (Claude Code, Codex, OpenCode, Pi)."
+                  ? "No agent sessions found (Claude Code, Codex, OpenCode, Pi, Hermes)."
                   : `No ${HARNESS[filter() as keyof typeof HARNESS].name} sessions — press f to change the filter.`}
               </span>
             </text>

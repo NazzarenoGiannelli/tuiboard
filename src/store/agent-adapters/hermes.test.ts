@@ -95,7 +95,7 @@ describe("readHermesSessions", () => {
     parent?: string;
     hidden?: number;
     source?: string;
-    model?: string;
+    model?: string | null;
     config?: Record<string, string> | null;
     cwd?: string | null;
     branch?: string | null;
@@ -122,7 +122,7 @@ describe("readHermesSessions", () => {
         opts.parent ?? null,
         opts.hidden ?? 0,
         opts.source ?? "cli",
-        opts.model ?? "hermes-4",
+        opts.model === undefined ? "hermes-4" : opts.model,
         opts.config === undefined || opts.config === null ? null : JSON.stringify(opts.config),
         opts.cwd === undefined ? "/home/u/code/app" : opts.cwd,
         opts.branch === undefined ? "main" : opts.branch,
@@ -258,6 +258,57 @@ describe("readHermesSessions", () => {
       status: "live-busy",
       lastUser: "carry on from the summary",
     });
+  });
+
+  it("carries cwd, model and branch up from a blank tip", () => {
+    // A rotation moves the conversation's fields onto the tip; when that
+    // publish is cut off, the tip's own columns are still empty and the row
+    // must not lose its directory (the resume command is useless without it).
+    seed((db) => {
+      addSession(db, "local-old", {
+        endReason: "compression",
+        cwd: "/home/u/code/app",
+        model: "hermes-4",
+        branch: "feat/x",
+      });
+      addSession(db, "local-new", {
+        parent: "local-old",
+        cwd: null,
+        model: null,
+        branch: null,
+      });
+    });
+
+    const [s] = readHermesSessions(dbPath, now);
+    expect(s).toMatchObject({
+      sessionId: "local-new",
+      cwd: "/home/u/code/app",
+      model: "hermes-4",
+      gitBranch: "feat/x",
+    });
+  });
+
+  it("lists sessions on an install with no messages table or newer columns", () => {
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY, parent_session_id TEXT, session_key TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0, source TEXT, model TEXT, model_config TEXT,
+        cwd TEXT, git_branch TEXT, title TEXT, display_name TEXT, end_reason TEXT,
+        started_at REAL, ended_at REAL, last_activity_at REAL,
+        message_count INTEGER, tool_call_count INTEGER
+      );
+    `);
+    db.run(
+      `INSERT INTO sessions (id, parent_session_id, hidden, source, title, started_at, last_activity_at)
+       VALUES (?, NULL, 0, 'cli', ?, ?, ?)`,
+      ["local-bare", "No transcript table", seconds(now - minutes(5)), seconds(now - minutes(5))],
+    );
+    db.close();
+
+    const sessions = readHermesSessions(dbPath, now);
+    expect(sessions).toHaveLength(1);
+    expect(sessions[0]?.lastActivityMs).toBe(now - minutes(5));
   });
 
   it("keeps branch and reset children as their own conversations", () => {
@@ -425,6 +476,41 @@ describe("readHermesSessions", () => {
     });
 
     expect(readHermesSessions(dbPath, now)).toEqual([]);
+  });
+
+  it("keeps a marked fork whose parent row was swept", () => {
+    // Pruning deletes a root and leaves its /branch child behind; the marker
+    // still says it is a conversation of its own, and Hermes keeps listing it.
+    seed((db) => {
+      addSession(db, "local-fork", {
+        parent: "local-swept",
+        title: "The other way",
+        config: { _branched_from: "local-swept" },
+      });
+      addSession(db, "local-reset-fork", { parent: "local-swept", config: { _reset_from: "local-swept" } });
+    });
+
+    expect(readHermesSessions(dbPath, now).map((s) => s.sessionId).sort()).toEqual([
+      "local-fork",
+      "local-reset-fork",
+    ]);
+  });
+
+  it("names an untitled conversation after its first prompt, not its last", () => {
+    const t = now - minutes(4);
+    seed((db) => {
+      addSession(db, "local-unnamed", { title: null });
+      addMessage(db, "local-unnamed", "user", t, "the opening ask");
+      addMessage(db, "local-unnamed", "user", t + minutes(1), "a later follow-up");
+      // A tool row with empty content must not shadow a real reply.
+      addMessage(db, "local-unnamed", "assistant", t + minutes(2), "");
+      addMessage(db, "local-unnamed", "assistant", t + minutes(3), "the real answer");
+    });
+
+    const [s] = readHermesSessions(dbPath, now);
+    expect(s?.displayName).toBe("the opening ask · unnamed");
+    expect(s?.lastUser).toBe("a later follow-up");
+    expect(s?.lastAssistant).toBe("the real answer");
   });
 
   it("uses an unexpired lease as busy and an expired one as stale", () => {

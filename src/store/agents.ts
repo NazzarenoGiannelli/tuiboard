@@ -1,7 +1,7 @@
 /**
  * Discovery + reactive store for local coding-agent sessions.
  *
- * Each agent CLI (Claude Code, Codex, OpenCode, Pi) plugs in through an `AgentAdapter`
+ * Each agent CLI (Claude Code, Codex, OpenCode, Pi, Hermes) plugs in through an `AgentAdapter`
  * that owns its own on-disk format, status semantics and resume command —
  * see `src/store/agent-adapters/`. This module only holds the shared shape
  * and merges every adapter's sessions into one sorted, watched list.

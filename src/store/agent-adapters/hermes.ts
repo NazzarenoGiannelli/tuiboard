@@ -23,7 +23,8 @@
  * the row when the turn ends. An unexpired lease means the turn is running;
  * an expired one means nothing renewed it. An idle TUI waiting for input still
  * can't be told apart from a closed one, so Hermes sessions are never
- * `live-idle`.
+ * `live-idle`. The signal is read, not pushed: a lease that lapses while
+ * nothing writes to `state.db` shows as busy until the store's next scan.
  *
  * Timestamps are unix seconds and Hermes tolerates garbage in them, so every
  * value is checked against the epoch window before it is trusted: one corrupt
@@ -117,6 +118,13 @@ interface SessionRow {
   auto_archived: number | null;
 }
 
+/** Every column the adapter reads; one missing from an older schema is selected as NULL. */
+const SESSION_COLUMNS = [
+  "id", "parent_session_id", "session_key", "hidden", "source", "model", "model_config",
+  "cwd", "git_branch", "title", "display_name", "end_reason", "started_at", "ended_at",
+  "last_activity_at", "message_count", "tool_call_count", "archived", "auto_archived",
+] as const;
+
 interface Markers {
   branchedFrom?: string;
   resetFrom?: string;
@@ -179,40 +187,86 @@ export function readHermesSessions(dbPath: string, now: number): AgentSession[] 
     if (statSync(dbPath).size === 0) return [];
     db = new Database(dbPath, { readonly: true });
 
-    const rows = db
-      .query<SessionRow, []>(
-        `SELECT id, parent_session_id, session_key, hidden, source, model, model_config,
-                cwd, git_branch, title, display_name, end_reason, started_at, ended_at,
-                last_activity_at, message_count, tool_call_count, archived, auto_archived
-           FROM sessions`,
-      )
-      .all();
+    // Older installs predate a column: select NULL for what the schema lacks
+    // rather than losing every session to a failed query.
+    const present = new Set(
+      (db.query(`PRAGMA table_info(sessions)`).all() as { name: string }[]).map((c) => c.name),
+    );
+    const selectList = SESSION_COLUMNS.map((c) => (present.has(c) ? c : `NULL AS ${c}`)).join(", ");
+    const rows = db.query<SessionRow, []>(`SELECT ${selectList} FROM sessions`).all();
     // Hidden rows still belong to their conversation's chain, so the graph is
     // built from every row; `hidden` only removes a row from the output.
     const byId = new Map(rows.map((r) => [r.id, r]));
     const markers = new Map(rows.map((r) => [r.id, markersOf(r)]));
     const markerOf = (row: SessionRow): Markers => markers.get(row.id) ?? {};
 
-    // Newest message per session: `last_activity_at` is a rate-limited
-    // heartbeat, so a newer message is newer activity than the heartbeat says.
-    const newestMessage = new Map<string, number>();
-    const messageRows = db
-      .query<{ session_id: string; ts: number | null }, []>(
-        `SELECT session_id, MAX(timestamp) AS ts FROM messages GROUP BY session_id`,
-      )
-      .all();
-    for (const m of messageRows) {
-      const ts = toMs(m.ts);
-      if (ts !== undefined) newestMessage.set(m.session_id, ts);
+    // `last_activity_at` is a rate-limited heartbeat, so the transcript is the
+    // real recency. Read per session, lazily: a scan only asks about the rows
+    // it builds a chain from, and one statement answers all four questions.
+    // The epoch window is in SQL because MAX over mixed types would otherwise
+    // let one TEXT cell beat every real timestamp.
+    const prepare = <R>(sql: string): { get(id: string): R | null } | undefined => {
+      try {
+        return db!.query<R, [string]>(sql);
+      } catch {
+        // A schema without the messages table still lists its sessions.
+        return undefined;
+      }
+    };
+    const textRow = `active = 1 AND TRIM(COALESCE(content, '')) <> ''`;
+    const factsQuery = prepare<{
+      newest: number | null;
+      first_user: string | null;
+      last_user: string | null;
+      last_assistant: string | null;
+    }>(`SELECT
+          (SELECT MAX(timestamp) FROM messages
+            WHERE session_id = ?1 AND timestamp BETWEEN 0 AND ${MAX_EPOCH_S}) AS newest,
+          (SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' AND ${textRow}
+            ORDER BY timestamp ASC, id ASC LIMIT 1) AS first_user,
+          (SELECT content FROM messages WHERE session_id = ?1 AND role = 'user' AND ${textRow}
+            ORDER BY timestamp DESC, id DESC LIMIT 1) AS last_user,
+          (SELECT content FROM messages WHERE session_id = ?1 AND role = 'assistant' AND ${textRow}
+            ORDER BY timestamp DESC, id DESC LIMIT 1) AS last_assistant`);
+
+    interface Facts {
+      newestMs: number;
+      firstUser?: string;
+      lastUser?: string;
+      lastAssistant?: string;
     }
+    const factsBySession = new Map<string, Facts>();
+    const factsOf = (id: string): Facts => {
+      const cached = factsBySession.get(id);
+      if (cached) return cached;
+      const row = factsQuery?.get(id);
+      const facts: Facts = {
+        newestMs: toMs(row?.newest) ?? 0,
+        firstUser: row?.first_user ?? undefined,
+        lastUser: row?.last_user ?? undefined,
+        lastAssistant: row?.last_assistant ?? undefined,
+      };
+      factsBySession.set(id, facts);
+      return facts;
+    };
 
     /** Hermes's `_sql_session_last_active`: freshest of heartbeat, message, start. */
     const freshest = (row: SessionRow): number =>
       Math.max(
         toMs(row.last_activity_at) ?? 0,
-        newestMessage.get(row.id) ?? 0,
+        factsOf(row.id).newestMs,
         toMs(row.started_at) ?? 0,
       );
+
+    /** Children by parent, so each chain step costs the parent's fan-out, not a table scan. */
+    const childrenOf = new Map<string, SessionRow[]>();
+    for (const row of rows) {
+      const parentId = row.parent_session_id;
+      if (!parentId) continue;
+      const siblings = childrenOf.get(parentId);
+      if (siblings) siblings.push(row);
+      else childrenOf.set(parentId, [row]);
+    }
 
     /** `_RESET_CHILD_SQL`: the stable marker, or the same-key legacy fallback. */
     const isResetChild = (row: SessionRow): boolean => {
@@ -243,9 +297,7 @@ export function readHermesSessions(dbPath: string, now: number): AgentSession[] 
     /** Next segment of the same conversation, in Hermes's own preference order. */
     const nextContinuation = (row: SessionRow): SessionRow | undefined => {
       if (row.end_reason !== "compression") return undefined;
-      const kids = rows.filter(
-        (k) => k.parent_session_id === row.id && isStraightContinuation(k),
-      );
+      const kids = (childrenOf.get(row.id) ?? []).filter(isStraightContinuation);
       if (kids.length === 0) return undefined;
       const rank = (k: SessionRow) =>
         k.end_reason === "compression" ? 0 : k.ended_at == null ? 1 : 2;
@@ -311,20 +363,19 @@ export function readHermesSessions(dbPath: string, now: number): AgentSession[] 
 
     // `_LISTABLE_CHILD_SQL`: a root, a branch child or a reset child. Anything
     // else with a parent (subagent run, compression continuation) stays out.
+    // The markers are checked first: they survive a pruned parent row, which is
+    // why Hermes keeps a marked fork whose parent has been swept.
     const isListable = (row: SessionRow): boolean => {
-      const parent = row.parent_session_id
-        ? byId.get(row.parent_session_id)
-        : undefined;
-      if (!parent) {
-        // A root, or an orphan whose parent was pruned: Hermes lists neither
-        // an orphan nor a deleted conversation, and so lists only true roots.
-        return row.parent_session_id === null;
-      }
-      const branchChild =
-        markerOf(row).branchedFrom !== undefined ||
-        (parent.end_reason === "branched" &&
-          (toMs(row.started_at) ?? 0) >= (toMs(parent.ended_at) ?? 0));
-      return branchChild || isResetChild(row);
+      if (row.parent_session_id === null) return true;
+      if (isResetChild(row)) return true;
+      if (markerOf(row).branchedFrom !== undefined) return true;
+      const parent = byId.get(row.parent_session_id);
+      if (!parent) return false; // an orphan with no marker: Hermes lists neither
+      // `started_at >= ended_at` in SQL is NULL-false when either cell is
+      // missing, so both must be real before this can hold.
+      const started = toMs(row.started_at);
+      const ended = toMs(parent.ended_at);
+      return parent.end_reason === "branched" && started !== undefined && ended !== undefined && started >= ended;
     };
 
     const listed = rows.filter(
@@ -343,35 +394,37 @@ export function readHermesSessions(dbPath: string, now: number): AgentSession[] 
       (c) => c.rows.length > 1 || !claimed.has(c.tip.id),
     );
 
-    const lastUserText = db.query<{ content: string }, [string]>(
-      `SELECT content FROM messages
-        WHERE session_id = ? AND role = 'user' AND active = 1 AND content IS NOT NULL
-        ORDER BY timestamp DESC, id DESC LIMIT 1`,
-    );
-    const lastAssistantText = db.query<{ content: string }, [string]>(
-      `SELECT content FROM messages
-        WHERE session_id = ? AND role = 'assistant' AND active = 1 AND content IS NOT NULL
-        ORDER BY timestamp DESC, id DESC LIMIT 1`,
-    );
+    /** Tip first, then up the chain: a rotation moves these fields so a blank tip must not win. */
+    const fromChain = <T extends string>(
+      chain: SessionRow[],
+      pick: (row: SessionRow) => T | null | undefined,
+    ): T | undefined => {
+      for (let i = chain.length - 1; i >= 0; i -= 1) {
+        const value = pick(chain[i] as SessionRow);
+        if (value !== null && value !== undefined && value !== "") return value;
+      }
+      return undefined;
+    };
 
     return uniqueChains.map(({ rows: chain, tip }) => {
-      const lastUser = lastUserText.get(tip.id)?.content;
-      const lastAssistant = lastAssistantText.get(tip.id)?.content;
+      // The tip is what people are looking at: its id, counts and transcript.
+      const facts = factsOf(tip.id);
+      const lastUser = facts.lastUser;
+      const lastAssistant = facts.lastAssistant;
       // The title travels root → tip after the rotation commits; a cut-off
       // publish leaves it on the sealed row, so walk up for it.
-      const title = [...chain]
-        .reverse()
-        .map((r) => r.title?.trim() ?? "")
-        .find((t) => t.length > 0) ?? "";
+      const title = fromChain(chain, (r) => r.title?.trim()) ?? "";
       const label = title || tip.display_name?.trim() || "";
-      const promptLine = firstLine(lastUser);
+      // An untitled conversation is named after its first prompt, the way the
+      // other adapters name theirs; the last prompt only fills the detail view.
+      const promptLine = firstLine(facts.firstUser);
       const id8 = shortId(tip.id);
       const displayName = label
         ? label.slice(0, 60)
         : promptLine
           ? `${promptLine} · ${id8}`
           : id8;
-      const cwd = tip.cwd ?? "";
+      const cwd = fromChain(chain, (r) => r.cwd) ?? "";
       const lastActivityMs = chain.reduce((newest, row) => Math.max(newest, freshest(row)), 0);
       const archived = Boolean(tip.archived) || Boolean(tip.auto_archived);
       return {
@@ -387,8 +440,8 @@ export function readHermesSessions(dbPath: string, now: number): AgentSession[] 
         toolCount: tip.tool_call_count ?? 0,
         lastUser,
         lastAssistant,
-        gitBranch: tip.git_branch ?? undefined,
-        model: tip.model ?? undefined,
+        gitBranch: fromChain(chain, (r) => r.git_branch),
+        model: fromChain(chain, (r) => r.model),
         resumeCommand: `hermes --resume ${tip.id}`,
         resumeArgv: ["hermes", "--resume", tip.id],
       } satisfies AgentSession;

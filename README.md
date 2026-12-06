@@ -6,7 +6,7 @@ A terminal **kanban** board on plain markdown files, with three optional panels
 you switch on or off: a **Today/Tomorrow planner** across all your boards, a
 **24-hour agenda** you drag and resize time blocks on, with a Google / Microsoft 365
 calendar overlay, and a **live view of your coding-agent sessions** (Claude Code,
-Codex, OpenCode, Pi).
+Codex, OpenCode, Pi, Hermes).
 Run it as a pure kanban, or any mix
 of the four. The board is always on; the rest is opt-in (see [Zones](#zones)).
 
@@ -104,12 +104,16 @@ automatically, read-only — Claude Code from `~/.claude/`, Codex from
 `~/.codex/` (respects `$CODEX_HOME`), OpenCode from
 `~/.local/share/opencode/opencode.db` (respects `$XDG_DATA_HOME`), Pi from
 `~/.pi/agent/sessions/` (respects `$PI_CODING_AGENT_DIR`,
-`$PI_CODING_AGENT_SESSION_DIR` and `sessionDir`) — so the live agent strip
-fills in as soon as you've used any of them, even if you start the agent after
-tuiboard. Nothing to connect or configure. Codex, OpenCode and Pi keep no
-record of running processes, so their sessions show as busy while a turn is in
-progress (stale if a turn stops updating for 30 minutes), never as
-idle-but-open.
+`$PI_CODING_AGENT_SESSION_DIR` and `sessionDir`), Hermes from
+`~/.hermes/state.db` (respects `$HERMES_HOME`; `$HERMES_STATE_DB` points
+tuiboard at a file somewhere else) — so the live agent strip fills in as soon
+as you've used any of them, even if you start the agent after tuiboard. Nothing
+to connect or configure. Codex, OpenCode and Pi keep no record of running
+processes, so their sessions show as busy while a turn is in progress (stale if
+a turn stops updating for 30 minutes), never as idle-but-open. Hermes does know
+when a turn is running — it holds a turn lease — so its sessions show busy
+while a turn is in flight and stale only when a turn stops renewing that lease
+(for example because the process died mid-turn).
 
 Each session's state uses the same symbols as [herdr](https://herdr.dev):
 `×` waiting for you, `◐` working, `✓` done, `○` idle, `·` closed, plus
@@ -119,16 +123,16 @@ state for every session open in a herdr pane — so "waiting for you", "done"
 and "idle" show up for every agent, and a long Claude turn no longer turns
 stale — and the zoomed cards say where each one lives (`herdr blits · tab 3`).
 herdr reports the exact session when its agent integration is installed
-(`herdr integration install claude|codex|opencode|pi`); otherwise tuiboard
+(`herdr integration install claude|codex|opencode|pi|hermes`); otherwise tuiboard
 matches by agent and directory. `H` jumps to a session in herdr — or resumes
 it there, in a new tab of the workspace that holds its project — and Enter on
 a session that's already open in herdr takes you to it instead of starting a
 second copy.
 
 Every session carries a colored two-letter harness badge — `cc` Claude Code,
-`cx` Codex, `oc` OpenCode, `pi` Pi — plus the model it ran on. The dashboard strip keeps
-one line per session (on a narrow row the model gives way first, then the
-branch, then the directory); zoom the Agents zone (`z`) or run
+`cx` Codex, `oc` OpenCode, `pi` Pi, `hm` Hermes — plus the model it ran on. The
+dashboard strip keeps one line per session (on a narrow row the model gives way
+first, then the branch, then the directory); zoom the Agents zone (`z`) or run
 `tuiboard --view=agents` for two-line cards with the model, branch and full
 directory under each title. `f` in the Agents zone filters by harness.
 
@@ -156,7 +160,7 @@ https://github.com/NazzarenoGiannelli/tuiboard). Set it up for me from scratch:
    plus `assignees: [...]`, `done_column: Done`, `archive_column: Archive`.
 4. Ask me which zones I want besides the kanban board: the Today/Tomorrow
    planner, the 24h agenda, and the live agent-sessions view (Claude Code,
-   Codex, OpenCode, Pi). For any I don't want, add a `zones:` block setting it
+   Codex, OpenCode, Pi, Hermes). For any I don't want, add a `zones:` block setting it
    to `off` (e.g. someone who uses none of those agents would set
    `agents: off`). If I want them all, omit the block. Do NOT configure the
    agents view beyond on/off — it finds each agent's sessions automatically.
@@ -582,7 +586,7 @@ block is armed, how to move, resize, keep or undo it.
 | `c` | Copy a one-paste `cd … && <resume>` command (e.g. `claude --resume <id>`) for the selected session — drop it into any tab/pane to land in the right dir and resume (no WezTerm needed; format is `copy_resume_command`) |
 | `o` | Session detail (harness, model, cwd, branch, last prompts, resume command, result of the last `Enter`) |
 | `H` | herdr: go to the session's pane, or resume it in a new tab of its project's workspace (herdr must be running) |
-| `f` | Filter by harness: all → `cc` Claude Code → `cx` Codex → `oc` OpenCode → `pi` Pi (shown in the panel title; outside the Agents zone `f` is the board filter) |
+| `f` | Filter by harness: all → `cc` Claude Code → `cx` Codex → `oc` OpenCode → `pi` Pi → `hm` Hermes (shown in the panel title; outside the Agents zone `f` is the board filter) |
 
 ### Task actions (work in board, planner, AND timeline zones)
 

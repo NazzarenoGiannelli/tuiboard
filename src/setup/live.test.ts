@@ -33,7 +33,7 @@ describe("liveSetupDeps", () => {
     expect(deps.boardsDir.startsWith(home)).toBe(true);
   });
 
-  it("looks at the real file system, and lists all four tools", () => {
+  it("looks at the real file system, and lists all five tools", () => {
     const d = mkdtempSync(join(tmpdir(), "tb-live-"));
     try {
       const board = join(d, "A.md");
@@ -43,7 +43,7 @@ describe("liveSetupDeps", () => {
       } as any, []);
       const s = collectSetupStatus(deps);
       expect(s.boards[0]).toEqual({ name: "A", path: board, exists: true });
-      expect(s.agents.map((a) => a.provider).sort()).toEqual(["claude-code", "codex", "opencode", "pi"]);
+      expect(s.agents.map((a) => a.provider).sort()).toEqual(["claude-code", "codex", "hermes", "opencode", "pi"]);
       expect(s.calendars.every((c) => !c.connected)).toBe(true);
     } finally {
       rmSync(d, { recursive: true, force: true });

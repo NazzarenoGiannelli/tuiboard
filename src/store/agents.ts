@@ -1,7 +1,7 @@
 /**
  * Discovery + reactive store for local coding-agent sessions.
  *
- * Each agent CLI (Claude Code, Codex, OpenCode, Pi) plugs in through an `AgentAdapter`
+ * Each agent CLI (Claude Code, Codex, OpenCode, Pi, Hermes) plugs in through an `AgentAdapter`
  * that owns its own on-disk format, status semantics and resume command —
  * see `src/store/agent-adapters/`. This module only holds the shared shape
  * and merges every adapter's sessions into one sorted, watched list.
@@ -23,7 +23,7 @@ import {
 /** Threshold: session untouched longer than this is "archived" (won't show in compact list). */
 export const DORMANT_AFTER_MS = 7 * 86_400 * 1000;
 
-export type AgentProvider = "claude-code" | "codex" | "opencode" | "pi";
+export type AgentProvider = "claude-code" | "codex" | "opencode" | "pi" | "hermes";
 
 /** Two-letter harness badge + display name, per provider. */
 export const HARNESS: Record<AgentProvider, { code: string; name: string }> = {
@@ -31,6 +31,7 @@ export const HARNESS: Record<AgentProvider, { code: string; name: string }> = {
   codex: { code: "cx", name: "Codex" },
   opencode: { code: "oc", name: "OpenCode" },
   pi: { code: "pi", name: "Pi" },
+  hermes: { code: "hm", name: "Hermes" },
 };
 
 /** Agents-zone filter: every harness, or just one. */
